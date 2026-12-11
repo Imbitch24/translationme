@@ -15,7 +15,6 @@ export default function NovelTranslatorApp() {
   const [password, setPassword] = useState('');
   const [isSignUp, setIsSignUp] = useState(false);
 
-  // 'reader' tab အသစ်ထပ်ထည့်ထားပါသည် (Public ဝတ္ထုများကို Read-Only ဖတ်ရှုရန်)
   const [activeTab, setActiveTab] = useState<'public' | 'reader' | 'studio' | 'writer' | 'libraries' | 'admin'>('public');
 
   const [publicNovels, setPublicNovels] = useState<any[]>([]);
@@ -202,6 +201,7 @@ export default function NovelTranslatorApp() {
     selectNovelForStudio(data);
   }
 
+  // Timeout လုံးဝမဖြစ်စေရန် စာလုံး 2500 စီ အပိုင်းခွဲပြီး တစ်ပိုင်းချင်း ဘာသာပြန်/စာစစ်သည့် Function
   async function runAI(mode: 'translate' | 'proofread') {
     if (!selectedNovel || selectedNovel.author_id !== session?.user?.id) {
       return alert('ကိုယ်ပိုင် Novel ကိုသာ ဘာသာပြန်/စာစစ် ပြုလုပ်နိုင်ပါသည်။');
@@ -209,30 +209,62 @@ export default function NovelTranslatorApp() {
     const textToProcess = mode === 'translate' ? sourceText : translatedText;
     if (!textToProcess.trim()) return alert('စာသား ထည့်သွင်းပါ');
 
+    const paragraphs = textToProcess.split(/\n+/);
+    const chunks: string[] = [];
+    let current = '';
+    for (const p of paragraphs) {
+      if ((current + '\n' + p).length > 2500 && current.length > 0) {
+        chunks.push(current.trim());
+        current = p;
+      } else {
+        current += (current ? '\n\n' : '') + p;
+      }
+    }
+    if (current.trim()) chunks.push(current.trim());
+
     setIsProcessing(true);
-    setProgressMsg(
-      mode === 'translate'
-        ? 'Gemini AI ဖြင့် ဘာသာပြန်နေပါသည် (စာလုံး 10,000+ ဖြစ်ပါက အပိုင်းလိုက် ပြန်ပေးနေပါသည်)...'
-        : 'စာလုံးပေါင်းနှင့် ဘာသာစကား စစ်ဆေးနေပါသည်...'
-    );
+    let combinedResult = '';
 
     try {
-      const res = await fetch('/api/translate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          novelId: selectedNovel.id,
-          chapterNumber: activeChapterNum,
-          sourceText: textToProcess,
-          mode,
-          userApiKey: customGeminiKey,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      for (let i = 0; i < chunks.length; i++) {
+        setProgressMsg(
+          `${mode === 'translate' ? 'ဘာသာပြန်နေပါသည်' : 'စာစစ်နေပါသည်'}... အပိုင်း (${i + 1} / ${chunks.length})`
+        );
 
-      setTranslatedText(data.result);
-      const { data: refreshedNovel } = await supabase.from('novels').select('*').eq('id', selectedNovel.id).single();
+        const isLast = i === chunks.length - 1;
+        const res = await fetch('/api/translate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            novelId: selectedNovel.id,
+            chapterNumber: activeChapterNum,
+            chunkText: chunks[i],
+            mode,
+            userApiKey: customGeminiKey,
+            isLastChunk: isLast,
+            fullTranslatedText: isLast ? combinedResult : '',
+          }),
+        });
+
+        const rawText = await res.text();
+        let data: any;
+        try {
+          data = JSON.parse(rawText);
+        } catch {
+          throw new Error(`Server တုံ့ပြန်မှု ကြာမြင့်သွားပါသည် (အပိုင်း ${i + 1}): ${rawText.slice(0, 80)}`);
+        }
+
+        if (!res.ok) throw new Error(data.error || 'Error ဖြစ်ပွားပါသည်');
+
+        combinedResult += (combinedResult ? '\n\n' : '') + data.result;
+        setTranslatedText(combinedResult);
+      }
+
+      const { data: refreshedNovel } = await supabase
+        .from('novels')
+        .select('*')
+        .eq('id', selectedNovel.id)
+        .single();
       if (refreshedNovel) setSelectedNovel(refreshedNovel);
     } catch (err: any) {
       alert(err.message);
@@ -340,7 +372,13 @@ export default function NovelTranslatorApp() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...payload, adminId: profile.id }),
     });
-    const data = await res.json();
+    const rawText = await res.text();
+    let data: any;
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      return alert(`Server Error: ${rawText.slice(0, 100)}`);
+    }
     if (!res.ok) return alert(data.error);
     if (data.password) {
       setGeneratedCreds({ email: data.email, password: data.password });
@@ -480,7 +518,6 @@ export default function NovelTranslatorApp() {
                         >
                           ဖတ်ရှုမည်
                         </button>
-                        {/* ဝတ္ထုပိုင်ရှင် ကိုယ်တိုင်ဖြစ်မှသာ Edit ခလုတ် ပြပေးမည် */}
                         {session?.user?.id === novel.author_id && (
                           <button
                             onClick={() => {
@@ -572,7 +609,6 @@ export default function NovelTranslatorApp() {
                 <p className="text-center py-10 text-[#8E859E]">ဤဝတ္ထုတွင် တင်ထားသော အခန်း မရှိသေးပါ။</p>
               )}
 
-              {/* ရှေ့ခန်း / နောက်ခန်း ကူးရန် ခလုတ်များ */}
               {readingChapters.length > 1 && (
                 <div className="pt-6 border-t border-[#F5EFEA] flex justify-between items-center">
                   <button
