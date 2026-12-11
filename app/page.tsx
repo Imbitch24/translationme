@@ -4,7 +4,8 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { supabase } from '@/lib/supabase';
 import {
   BookOpen, Sparkles, Lock, History, Shield, FolderHeart,
-  PenTool, Trash2, RotateCcw, Plus, Eye, EyeOff, UserPlus, LogOut, Save
+  PenTool, Trash2, RotateCcw, Plus, Eye, EyeOff, UserPlus, LogOut, Save,
+  ChevronLeft, ChevronRight, ArrowLeft, Type
 } from 'lucide-react';
 
 export default function NovelTranslatorApp() {
@@ -14,7 +15,8 @@ export default function NovelTranslatorApp() {
   const [password, setPassword] = useState('');
   const [isSignUp, setIsSignUp] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<'public' | 'studio' | 'writer' | 'libraries' | 'admin'>('public');
+  // 'reader' tab အသစ်ထပ်ထည့်ထားပါသည် (Public ဝတ္ထုများကို Read-Only ဖတ်ရှုရန်)
+  const [activeTab, setActiveTab] = useState<'public' | 'reader' | 'studio' | 'writer' | 'libraries' | 'admin'>('public');
 
   const [publicNovels, setPublicNovels] = useState<any[]>([]);
   const [myNovels, setMyNovels] = useState<any[]>([]);
@@ -23,6 +25,13 @@ export default function NovelTranslatorApp() {
   const [chapters, setChapters] = useState<any[]>([]);
   const [activeChapterNum, setActiveChapterNum] = useState<number>(1);
 
+  // Public Reader သီးသန့် State များ (Read-Only)
+  const [readingNovel, setReadingNovel] = useState<any>(null);
+  const [readingChapters, setReadingChapters] = useState<any[]>([]);
+  const [currentReadChapter, setCurrentReadChapter] = useState<any>(null);
+  const [readerFontSize, setReaderFontSize] = useState<number>(17);
+
+  // Studio (Owner Edit Only) State များ
   const [chapterTitle, setChapterTitle] = useState('Chapter 1');
   const [sourceText, setSourceText] = useState('');
   const [translatedText, setTranslatedText] = useState('');
@@ -81,7 +90,7 @@ export default function NovelTranslatorApp() {
       .order('updated_at', { ascending: false });
     setMyNovels(novels || []);
     if (novels && novels.length > 0 && !selectedNovel) {
-      selectNovel(novels[0]);
+      selectNovelForStudio(novels[0]);
     }
 
     const { data: libs } = await supabase.from('libraries').select('*').eq('user_id', userId);
@@ -95,7 +104,25 @@ export default function NovelTranslatorApp() {
     }
   }
 
-  async function selectNovel(novel: any) {
+  // Public စာဖတ်သူအတွက် Read-Only ဖွင့်ကြည့်သည့် Function
+  async function openPublicReader(novel: any) {
+    setReadingNovel(novel);
+    const { data: chaps } = await supabase
+      .from('chapters')
+      .select('id, chapter_number, title, translated_content, word_count, updated_at')
+      .eq('novel_id', novel.id)
+      .order('chapter_number', { ascending: true });
+
+    setReadingChapters(chaps || []);
+    setCurrentReadChapter(chaps && chaps.length > 0 ? chaps[0] : null);
+    setActiveTab('reader');
+  }
+
+  // Studio ထဲတွင် ကိုယ်ပိုင် Novel ကို Edit/Translate လုပ်ရန် ရွေးချယ်ခြင်း (ပိုင်ရှင်သာ ရမည်)
+  async function selectNovelForStudio(novel: any) {
+    if (session && novel.author_id !== session.user.id) {
+      return alert('သင်သည် ဤဝတ္ထု၏ ပိုင်ရှင်မဟုတ်သောကြောင့် ပြင်ဆင်ခွင့် (Edit) မရှိပါ။');
+    }
     setSelectedNovel(novel);
     const [{ data: chaps }, { data: locks }, { data: tms }] = await Promise.all([
       supabase.from('chapters').select('*').eq('novel_id', novel.id).order('chapter_number', { ascending: true }),
@@ -172,11 +199,13 @@ export default function NovelTranslatorApp() {
 
     if (error) return alert(error.message);
     setMyNovels([data, ...myNovels]);
-    selectNovel(data);
+    selectNovelForStudio(data);
   }
 
   async function runAI(mode: 'translate' | 'proofread') {
-    if (!selectedNovel) return alert('Novel တစ်ပုဒ် အရင်ရွေးချယ်ပါ');
+    if (!selectedNovel || selectedNovel.author_id !== session?.user?.id) {
+      return alert('ကိုယ်ပိုင် Novel ကိုသာ ဘာသာပြန်/စာစစ် ပြုလုပ်နိုင်ပါသည်။');
+    }
     const textToProcess = mode === 'translate' ? sourceText : translatedText;
     if (!textToProcess.trim()) return alert('စာသား ထည့်သွင်းပါ');
 
@@ -234,7 +263,9 @@ export default function NovelTranslatorApp() {
   }
 
   async function saveChapterAndVersion() {
-    if (!selectedNovel) return;
+    if (!selectedNovel || selectedNovel.author_id !== session?.user?.id) {
+      return alert('ပိုင်ရှင်သာ သိမ်းဆည်းခွင့် ရှိပါသည်။');
+    }
     if (activeChapterNum < 1 || activeChapterNum > 500) {
       return alert('Chapter နံပါတ်သည် 1 မှ 500 အတွင်းသာ ဖြစ်ရပါမည်။');
     }
@@ -278,7 +309,7 @@ export default function NovelTranslatorApp() {
     }
 
     alert(`Chapter ${activeChapterNum} နှင့် Version ${nextVer} ကို သိမ်းဆည်းပြီးပါပြီ။`);
-    selectNovel(selectedNovel);
+    selectNovelForStudio(selectedNovel);
   }
 
   async function addTermLock() {
@@ -290,7 +321,7 @@ export default function NovelTranslatorApp() {
     });
     setNewSrcTerm('');
     setNewLockTrans('');
-    selectNovel(selectedNovel);
+    selectNovelForStudio(selectedNovel);
   }
 
   async function createLibrary() {
@@ -317,10 +348,16 @@ export default function NovelTranslatorApp() {
     loadUserData(profile.id);
   }
 
+  const currentReadIdx = readingChapters.findIndex((c) => c.id === currentReadChapter?.id);
+
   return (
     <div className="min-h-screen bg-[#FDF8F5] text-[#4A4453] font-sans">
+      {/* Soft Pastel Header */}
       <header className="sticky top-0 z-30 bg-[#FFFDFB]/90 backdrop-blur border-b border-[#EFE6DD] px-6 py-3 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-2.5">
+        <div
+          onClick={() => setActiveTab('public')}
+          className="flex items-center gap-2.5 cursor-pointer"
+        >
           <div className="w-9 h-9 rounded-xl bg-[#E8DFF5] flex items-center justify-center text-[#6B5B95]">
             <Sparkles className="w-5 h-5" />
           </div>
@@ -333,7 +370,7 @@ export default function NovelTranslatorApp() {
         <nav className="flex flex-wrap items-center gap-2 text-sm">
           <button
             onClick={() => setActiveTab('public')}
-            className={`px-3.5 py-1.5 rounded-full transition ${activeTab === 'public' ? 'bg-[#E8DFF5] text-[#5C4E78] font-semibold' : 'hover:bg-[#F5EFEA]'}`}
+            className={`px-3.5 py-1.5 rounded-full transition ${activeTab === 'public' || activeTab === 'reader' ? 'bg-[#E8DFF5] text-[#5C4E78] font-semibold' : 'hover:bg-[#F5EFEA]'}`}
           >
             <BookOpen className="w-4 h-4 inline mr-1" /> Public ဝတ္ထုများ
           </button>
@@ -369,6 +406,7 @@ export default function NovelTranslatorApp() {
               <button
                 onClick={() => supabase.auth.signOut()}
                 className="px-3 py-1.5 rounded-full bg-[#F3ECE7] text-[#7A6F7D] hover:bg-[#E7DDD6]"
+                title="Logout"
               >
                 <LogOut className="w-4 h-4 inline" />
               </button>
@@ -378,6 +416,7 @@ export default function NovelTranslatorApp() {
       </header>
 
       <main className="max-w-7xl mx-auto p-6">
+        {/* 1. PUBLIC NOVELS LIST */}
         {activeTab === 'public' && (
           <div className="space-y-8">
             {!session && (
@@ -385,7 +424,7 @@ export default function NovelTranslatorApp() {
                 <div>
                   <h2 className="text-xl font-bold text-[#5C4E78]">ကိုယ်ပိုင် Novel များ ဘာသာပြန်ရန် အကောင့်ဝင်ပါ</h2>
                   <p className="text-sm text-[#6E657A] mt-1">
-                    Customer အကောင့်များသည် စဖွင့်ချင်း ၅ ပုဒ် အခမဲ့ ဘာသာပြန်နိုင်ပြီး Admin ခွင့်ပြုချက်ဖြင့် ၅ ပုဒ်စီ ထပ်တိုးနိုင်ပါသည်။
+                    စာဖတ်သူများအနေဖြင့် Public ဝတ္ထုများကို အကောင့်မလိုဘဲ လွတ်လပ်စွာ ဖတ်ရှုနိုင်ပါသည်။
                   </p>
                 </div>
                 <form onSubmit={handleAuth} className="flex flex-wrap gap-2 bg-white/80 p-3 rounded-2xl shadow-sm">
@@ -428,19 +467,32 @@ export default function NovelTranslatorApp() {
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
                   {publicNovels.map((novel) => (
-                    <div key={novel.id} className="bg-white rounded-2xl p-5 border border-[#EFE6DD] shadow-sm hover:shadow-md transition">
-                      <span className="text-xs px-2.5 py-1 rounded-full bg-[#DDEDEA] text-[#3D6E66]">Public Fic</span>
-                      <h3 className="font-bold text-base mt-3 text-[#4A4453]">{novel.title}</h3>
-                      <p className="text-xs text-[#8E859E] mt-1">ဘာသာပြန်သူ: {novel.profiles?.display_name || 'Member'}</p>
-                      <button
-                        onClick={() => {
-                          selectNovel(novel);
-                          setActiveTab('studio');
-                        }}
-                        className="mt-4 w-full py-2 rounded-xl bg-[#E8DFF5] text-[#5C4E78] text-sm font-medium hover:bg-[#DDD0F0]"
-                      >
-                        ဖတ်ရှုမည်
-                      </button>
+                    <div key={novel.id} className="bg-white rounded-2xl p-5 border border-[#EFE6DD] shadow-sm hover:shadow-md transition flex flex-col justify-between">
+                      <div>
+                        <span className="text-xs px-2.5 py-1 rounded-full bg-[#DDEDEA] text-[#3D6E66]">Public Fic (Read Only)</span>
+                        <h3 className="font-bold text-base mt-3 text-[#4A4453]">{novel.title}</h3>
+                        <p className="text-xs text-[#8E859E] mt-1">ဘာသာပြန်သူ: {novel.profiles?.display_name || 'Member'}</p>
+                      </div>
+                      <div className="mt-4 flex gap-2">
+                        <button
+                          onClick={() => openPublicReader(novel)}
+                          className="flex-1 py-2 rounded-xl bg-[#E8DFF5] text-[#5C4E78] text-sm font-medium hover:bg-[#DDD0F0]"
+                        >
+                          ဖတ်ရှုမည်
+                        </button>
+                        {/* ဝတ္ထုပိုင်ရှင် ကိုယ်တိုင်ဖြစ်မှသာ Edit ခလုတ် ပြပေးမည် */}
+                        {session?.user?.id === novel.author_id && (
+                          <button
+                            onClick={() => {
+                              selectNovelForStudio(novel);
+                              setActiveTab('studio');
+                            }}
+                            className="px-3 py-2 rounded-xl bg-[#FCE1E4] text-[#8C4A56] text-xs font-semibold"
+                          >
+                            Edit
+                          </button>
+                        )}
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -449,6 +501,104 @@ export default function NovelTranslatorApp() {
           </div>
         )}
 
+        {/* 2. READ-ONLY PUBLIC READER VIEW (စာဖတ်သူသီးသန့် — Edit လုံးဝလုပ်မရပါ) */}
+        {activeTab === 'reader' && readingNovel && (
+          <div className="max-w-4xl mx-auto space-y-5">
+            <div className="bg-white rounded-2xl p-4 border border-[#EFE6DD] flex flex-wrap items-center justify-between gap-3">
+              <button
+                onClick={() => setActiveTab('public')}
+                className="px-3 py-1.5 rounded-xl bg-[#F5EFEA] text-[#5C4E78] text-sm font-medium flex items-center gap-1"
+              >
+                <ArrowLeft className="w-4 h-4" /> ဝတ္ထုစာရင်းသို့ ပြန်သွားမည်
+              </button>
+
+              <div className="flex items-center gap-2">
+                <Type className="w-4 h-4 text-[#8E859E]" />
+                <button
+                  onClick={() => setReaderFontSize((s) => Math.max(14, s - 1))}
+                  className="px-2.5 py-1 rounded-lg bg-[#FDF8F5] border border-[#E6DCE8] text-xs font-bold"
+                >
+                  A-
+                </button>
+                <span className="text-xs text-[#8E859E]">{readerFontSize}px</span>
+                <button
+                  onClick={() => setReaderFontSize((s) => Math.min(24, s + 1))}
+                  className="px-2.5 py-1 rounded-lg bg-[#FDF8F5] border border-[#E6DCE8] text-xs font-bold"
+                >
+                  A+
+                </button>
+              </div>
+            </div>
+
+            <div className="bg-white rounded-3xl p-6 md:p-10 border border-[#EFE6DD] shadow-sm space-y-6">
+              <div className="border-b border-[#F5EFEA] pb-4 flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <span className="text-xs px-2.5 py-1 rounded-full bg-[#DDEDEA] text-[#3D6E66]">စာဖတ်သူ မြင်ကွင်း (Read Only)</span>
+                  <h2 className="text-2xl font-bold text-[#5C4E78] mt-2">{readingNovel.title}</h2>
+                  <p className="text-xs text-[#8E859E] mt-1">ဘာသာပြန်သူ: {readingNovel.profiles?.display_name || 'Member'}</p>
+                </div>
+
+                {readingChapters.length > 0 && (
+                  <select
+                    value={currentReadChapter?.id || ''}
+                    onChange={(e) => {
+                      const found = readingChapters.find((c) => c.id === e.target.value);
+                      if (found) setCurrentReadChapter(found);
+                    }}
+                    className="px-3 py-2 rounded-xl border border-[#E6DCE8] bg-[#FDF8F5] text-sm"
+                  >
+                    {readingChapters.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        Chapter {c.chapter_number}: {c.title}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+
+              {currentReadChapter ? (
+                <article className="space-y-4">
+                  <h3 className="text-lg font-bold text-[#4A4453]">
+                    Chapter {currentReadChapter.chapter_number} — {currentReadChapter.title}
+                  </h3>
+                  <div
+                    style={{ fontSize: `${readerFontSize}px` }}
+                    className="leading-loose text-[#3D3745] whitespace-pre-wrap select-text"
+                  >
+                    {currentReadChapter.translated_content || 'ဤအခန်းတွင် စာသား မထည့်သွင်းရသေးပါ။'}
+                  </div>
+                </article>
+              ) : (
+                <p className="text-center py-10 text-[#8E859E]">ဤဝတ္ထုတွင် တင်ထားသော အခန်း မရှိသေးပါ။</p>
+              )}
+
+              {/* ရှေ့ခန်း / နောက်ခန်း ကူးရန် ခလုတ်များ */}
+              {readingChapters.length > 1 && (
+                <div className="pt-6 border-t border-[#F5EFEA] flex justify-between items-center">
+                  <button
+                    disabled={currentReadIdx <= 0}
+                    onClick={() => setCurrentReadChapter(readingChapters[currentReadIdx - 1])}
+                    className="px-4 py-2 rounded-xl bg-[#E8DFF5] text-[#5C4E78] text-sm font-medium disabled:opacity-40 flex items-center gap-1"
+                  >
+                    <ChevronLeft className="w-4 h-4" /> ယခင်အခန်း
+                  </button>
+                  <span className="text-xs text-[#8E859E]">
+                    အခန်း {currentReadIdx + 1} / {readingChapters.length}
+                  </span>
+                  <button
+                    disabled={currentReadIdx >= readingChapters.length - 1}
+                    onClick={() => setCurrentReadChapter(readingChapters[currentReadIdx + 1])}
+                    className="px-4 py-2 rounded-xl bg-[#E8DFF5] text-[#5C4E78] text-sm font-medium disabled:opacity-40 flex items-center gap-1"
+                  >
+                    နောက်တစ်ခန်း <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* 3. TRANSLATOR STUDIO (ပိုင်ရှင် ကိုယ်ပိုင် Novel များကိုသာ Edit/Translate လုပ်ခွင့်ရှိသည်) */}
         {activeTab === 'studio' && session && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             <div className="lg:col-span-4 space-y-4">
@@ -469,7 +619,7 @@ export default function NovelTranslatorApp() {
                   value={selectedNovel?.id || ''}
                   onChange={(e) => {
                     const found = myNovels.find((n) => n.id === e.target.value);
-                    if (found) selectNovel(found);
+                    if (found) selectNovelForStudio(found);
                   }}
                   className="w-full p-2 rounded-xl border border-[#E6DCE8] bg-[#FDF8F5] text-sm"
                 >
@@ -543,7 +693,7 @@ export default function NovelTranslatorApp() {
                       <button
                         onClick={async () => {
                           await supabase.from('term_locks').delete().eq('id', t.id);
-                          selectNovel(selectedNovel);
+                          selectNovelForStudio(selectedNovel);
                         }}
                         className="text-rose-400"
                       >
@@ -699,6 +849,7 @@ export default function NovelTranslatorApp() {
           </div>
         )}
 
+        {/* 4. CUSTOM LIBRARIES (Max 20) */}
         {activeTab === 'libraries' && session && (
           <div className="bg-white rounded-3xl p-6 border border-[#EFE6DD] space-y-6">
             <div className="flex items-center justify-between">
@@ -729,6 +880,7 @@ export default function NovelTranslatorApp() {
           </div>
         )}
 
+        {/* 5. PERSONAL WRITER */}
         {activeTab === 'writer' && session && (
           <div className="bg-white rounded-3xl p-6 border border-[#EFE6DD] space-y-4">
             <h2 className="text-lg font-bold text-[#5C4E78]">ကိုယ်ပိုင် စာရေးခန်း (Personal Writing Pad)</h2>
@@ -764,6 +916,7 @@ export default function NovelTranslatorApp() {
           </div>
         )}
 
+        {/* 6. ADMIN PANEL */}
         {activeTab === 'admin' && profile?.role === 'admin' && (
           <div className="space-y-6">
             <div className="bg-white rounded-3xl p-6 border border-[#EFE6DD] space-y-4">
