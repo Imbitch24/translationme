@@ -4,6 +4,12 @@ import { getAdminSupabase } from '@/lib/supabase';
 
 export const maxDuration = 60;
 
+const FALLBACK_MODELS = [
+  'gemini-3-flash-preview',
+  'gemini-3.1-flash-lite-preview',
+  'gemini-2.5-flash',
+];
+
 function splitIntoChunks(text: string, maxChars = 2500): string[] {
   const paragraphs = text.split(/\n+/);
   const chunks: string[] = [];
@@ -21,6 +27,37 @@ function splitIntoChunks(text: string, maxChars = 2500): string[] {
   return chunks;
 }
 
+async function generateWithFallback(
+  ai: GoogleGenAI,
+  contents: string,
+  systemInstruction?: string
+): Promise<string> {
+  let lastError: any = null;
+
+  for (const modelName of FALLBACK_MODELS) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const response = await ai.models.generateContent({
+          model: modelName,
+          contents,
+          config: systemInstruction ? { systemInstruction } : undefined,
+        });
+        if (response.text) return response.text;
+      } catch (err: any) {
+        lastError = err;
+        const msg = err?.message || '';
+        // 503 (High demand) သို့မဟုတ် 429 (Rate limit) ဖြစ်ပါက ခဏစောင့်ပြီး နောက် Model သို့ ပြောင်းစမ်းမည်
+        if (msg.includes('503') || msg.includes('UNAVAILABLE') || msg.includes('429') || msg.includes('404')) {
+          await new Promise((r) => setTimeout(r, 1200));
+          continue;
+        }
+        throw err;
+      }
+    }
+  }
+  throw lastError || new Error('AI ဘာသာပြန်စနစ် ခေတ္တအလုပ်များနေပါသည်။ ခဏနေမှ ပြန်စမ်းကြည့်ပါ။');
+}
+
 export async function POST(req: Request) {
   try {
     const { novelId, chapterNumber, sourceText, mode, userApiKey } = await req.json();
@@ -36,17 +73,26 @@ export async function POST(req: Request) {
     });
     const supabase = getAdminSupabase();
 
-    const [{ data: novel }, { data: locks }, { data: tmList }] = await Promise.all([
-      supabase.from('novels').select('*').eq('id', novelId).single(),
-      supabase.from('term_locks').select('*').eq('novel_id', novelId),
-      supabase.from('translation_memory').select('*').eq('novel_id', novelId).limit(50),
-    ]);
+    let novel: any = null;
+    let locks: any[] = [];
+    let tmList: any[] = [];
 
-    const lockedTermsText = (locks || [])
+    if (novelId) {
+      const [novelRes, locksRes, tmRes] = await Promise.all([
+        supabase.from('novels').select('*').eq('id', novelId).single(),
+        supabase.from('term_locks').select('*').eq('novel_id', novelId),
+        supabase.from('translation_memory').select('*').eq('novel_id', novelId).limit(50),
+      ]);
+      novel = novelRes.data;
+      locks = locksRes.data || [];
+      tmList = tmRes.data || [];
+    }
+
+    const lockedTermsText = locks
       .map((l) => `- "${l.source_term}" -> "${l.locked_translation}"`)
       .join('\n');
 
-    const tmText = (tmList || [])
+    const tmText = tmList
       .map((t) => `- "${t.source_sentence}" => "${t.translated_sentence}"`)
       .join('\n');
 
@@ -75,30 +121,29 @@ ${tmText || 'မရှိသေးပါ'}
           ? `အောက်ပါ မြန်မာဘာသာပြန်စာသားကို စာလုံးပေါင်းမှားများ ပြင်ဆင်ပြီး ကျန်နေသော တခြားဘာသာစကားများကို မြန်မာလို အချောသတ် ပြန်ပြင်ပေးပါ (စာသားသက်သက်သာ ပြန်ပေးပါ)-\n\n${chunk}`
           : `အောက်ပါ ဝတ္ထုစာပိုဒ်ကို မြန်မာဘာသာသို့ သဘာဝကျကျ ဘာသာပြန်ပေးပါ (ဘာသာပြန်စာသားသက်သက်သာ ပြန်ပေးပါ)-\n\n${chunk}`;
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-3-flash-preview',
-        contents: prompt,
-        config: { systemInstruction: systemPrompt },
-      });
-
-      translatedChunks.push(response.text || '');
+      const resultText = await generateWithFallback(ai, prompt, systemPrompt);
+      translatedChunks.push(resultText);
     }
 
     const finalTranslation = translatedChunks.join('\n\n');
 
-    if (mode === 'translate' && novelId) {
-      const summaryRes = await ai.models.generateContent({
-        model: 'gemini-3-flash-preview',
-        contents: `အောက်ပါ အခန်း (${chapterNumber}) ၏ အဓိကအဖြစ်အပျက်နှင့် ဇာတ်ကောင်အခေါ်အဝေါ် ပြောင်းလဲမှုကို စာကြောင်း ၃ ကြောင်းဖြင့် အကျဉ်းချုပ်ပေးပါ-\n\n${finalTranslation.slice(0, 4000)}`,
-      });
+    if (mode === 'translate' && novelId && chapterNumber) {
+      try {
+        const summaryText = await generateWithFallback(
+          ai,
+          `အောက်ပါ အခန်း (${chapterNumber}) ၏ အဓိကအဖြစ်အပျက်နှင့် ဇာတ်ကောင်အခေါ်အဝေါ် ပြောင်းလဲမှုကို စာကြောင်း ၃ ကြောင်းဖြင့် အကျဉ်းချုပ်ပေးပါ-\n\n${finalTranslation.slice(0, 4000)}`
+        );
 
-      const updatedContext = {
-        summary: `${contextData.summary ? contextData.summary + ' | ' : ''}Ch.${chapterNumber}: ${summaryRes.text}`,
-        relationships: contextData.relationships,
-        tone_notes: contextData.tone_notes,
-      };
+        const updatedContext = {
+          summary: `${contextData.summary ? contextData.summary + ' | ' : ''}Ch.${chapterNumber}: ${summaryText}`,
+          relationships: contextData.relationships,
+          tone_notes: contextData.tone_notes,
+        };
 
-      await supabase.from('novels').update({ context_memory: updatedContext }).eq('id', novelId);
+        await supabase.from('novels').update({ context_memory: updatedContext }).eq('id', novelId);
+      } catch {
+        // Summary အကျဉ်းချုပ် မအောင်မြင်လည်း မူရင်းဘာသာပြန်စာသားကို ဆက်ပို့ပေးမည်
+      }
     }
 
     return NextResponse.json({
