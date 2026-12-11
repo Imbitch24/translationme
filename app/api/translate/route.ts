@@ -71,7 +71,7 @@ ${tmText || 'မရှိသေးပါ'}
           : `အောက်ပါ ဝတ္ထုစာပိုဒ်ကို မြန်မာဘာသာသို့ သဘာဝကျကျ ဘာသာပြန်ပေးပါ (ဘာသာပြန်စာသားသက်သက်သာ ပြန်ပေးပါ)-\n\n${chunk}`;
 
       const response = await ai.models.generateContent({
-        model: 'gemini-2.5-flash',
+        model: 'gemini-3-flash-preview',
         contents: prompt,
         config: { systemInstruction: systemPrompt },
       });
