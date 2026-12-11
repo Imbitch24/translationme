@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import { GoogleGenAI } from '@google/genai';
 import { getAdminSupabase } from '@/lib/supabase';
 
+export const maxDuration = 60;
+
 function splitIntoChunks(text: string, maxChars = 2500): string[] {
   const paragraphs = text.split(/\n+/);
   const chunks: string[] = [];
@@ -28,7 +30,10 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Gemini API Key ထည့်သွင်းပေးပါ' }, { status: 400 });
     }
 
-    const ai = new GoogleGenAI({ apiKey });
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: { apiVersion: 'v1beta' },
+    });
     const supabase = getAdminSupabase();
 
     const [{ data: novel }, { data: locks }, { data: tmList }] = await Promise.all([
