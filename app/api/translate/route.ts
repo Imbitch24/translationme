@@ -4,12 +4,12 @@ import { getAdminSupabase } from '@/lib/supabase';
 
 export const maxDuration = 60;
 
-// အလုပ်လုပ်သော Gemini Model များကို အစဉ်လိုက် စမ်းသပ်ခေါ်ဆိုပေးမည့် Function
-async function generateWithFallback(ai: GoogleGenAI, prompt: string, systemInstruction?: string) {
-  const modelsToTry = ['gemini-3-flash-preview', 'gemini-2.0-flash', 'gemini-1.5-flash'];
+// လက်ရှိ Free Tier တွင် အလုပ်လုပ်သော Gemini 2.5 Model များကိုသာ ခေါ်ဆိုမည့် Function
+async function generateWithActiveGemini(ai: GoogleGenAI, prompt: string, systemInstruction?: string) {
+  const activeModels = ['gemini-2.5-flash', 'gemini-2.5-flash-lite'];
   let lastError: any = null;
 
-  for (const modelName of modelsToTry) {
+  for (const modelName of activeModels) {
     try {
       const response = await ai.models.generateContent({
         model: modelName,
@@ -19,11 +19,10 @@ async function generateWithFallback(ai: GoogleGenAI, prompt: string, systemInstr
       if (response.text) return response.text;
     } catch (err: any) {
       lastError = err;
-      // 404 (Model မရှိခြင်း) သို့မဟုတ် 503 (Server busy) ဖြစ်ပါက နောက် Model တစ်ခုသို့ ကူးမည်
       continue;
     }
   }
-  throw lastError || new Error('Gemini Model များအားလုံး ခေါ်ဆို၍ မရပါ။ API Key ကို ပြန်စစ်ပေးပါ။');
+  throw lastError || new Error('Gemini API ခေါ်ဆို၍ မရပါ။ API Key မှန်မမှန် ပြန်စစ်ပေးပါ။');
 }
 
 export async function POST(req: Request) {
@@ -86,11 +85,11 @@ ${tmText || 'မရှိသေးပါ'}
         ? `အောက်ပါ မြန်မာဘာသာပြန်စာသားကို စာလုံးပေါင်းမှားများ ပြင်ဆင်ပြီး ကျန်နေသော တခြားဘာသာစကားများကို မြန်မာလို အချောသတ် ပြန်ပြင်ပေးပါ (စာသားသက်သက်သာ ပြန်ပေးပါ)-\n\n${textToTranslate}`
         : `အောက်ပါ ဝတ္ထုစာပိုဒ်ကို မြန်မာဘာသာသို့ သဘာဝကျကျ ဘာသာပြန်ပေးပါ (ဘာသာပြန်စာသက်သက်သာ ပြန်ပေးပါ)-\n\n${textToTranslate}`;
 
-    const resultText = await generateWithFallback(ai, prompt, systemPrompt);
+    const resultText = await generateWithActiveGemini(ai, prompt, systemPrompt);
 
     if (mode === 'translate' && (isLastChunk || !chunkText) && novelId) {
       const textForSummary = (fullTranslatedText || resultText).slice(0, 4000);
-      const summaryText = await generateWithFallback(
+      const summaryText = await generateWithActiveGemini(
         ai,
         `အောက်ပါ အခန်း (${chapterNumber}) ၏ အဓိကအဖြစ်အပျက်နှင့် ဇာတ်ကောင်အခေါ်အဝေါ် ပြောင်းလဲမှုကို စာကြောင်း ၃ ကြောင်းဖြင့် အကျဉ်းချုပ်ပေးပါ-\n\n${textForSummary}`
       );
