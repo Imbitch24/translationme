@@ -83,7 +83,7 @@ ${tmText || 'မရှိသေးပါ'}
 
     if (mode === 'translate' && novelId) {
       const summaryRes = await ai.models.generateContent({
-        model: 'gemini-2.5-flash',
+        model: 'gemini-3-flash-preview',
         contents: `အောက်ပါ အခန်း (${chapterNumber}) ၏ အဓိကအဖြစ်အပျက်နှင့် ဇာတ်ကောင်အခေါ်အဝေါ် ပြောင်းလဲမှုကို စာကြောင်း ၃ ကြောင်းဖြင့် အကျဉ်းချုပ်ပေးပါ-\n\n${finalTranslation.slice(0, 4000)}`,
       });
 
