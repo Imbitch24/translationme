@@ -2,12 +2,47 @@ import { NextResponse } from 'next/server';
 import { GoogleGenAI } from '@google/genai';
 import { getAdminSupabase } from '@/lib/supabase';
 
-// Vercel Hobby Plan အတွက် အများဆုံး 60 စက္ကန့်အထိ ခွင့်ပြုရန်
 export const maxDuration = 60;
+
+// အလုပ်လုပ်သော Gemini Model များကို အစဉ်လိုက် စမ်းသပ်ခေါ်ဆိုပေးမည့် Function
+async function generateWithFallback(ai: GoogleGenAI, prompt: string, systemInstruction?: string) {
+  const modelsToTry = ['gemini-3-flash-preview', 'gemini-2.0-flash', 'gemini-1.5-flash'];
+  let lastError: any = null;
+
+  for (const modelName of modelsToTry) {
+    try {
+      const response = await ai.models.generateContent({
+        model: modelName,
+        contents: prompt,
+        config: systemInstruction ? { systemInstruction } : undefined,
+      });
+      if (response.text) return response.text;
+    } catch (err: any) {
+      lastError = err;
+      // 404 (Model မရှိခြင်း) သို့မဟုတ် 503 (Server busy) ဖြစ်ပါက နောက် Model တစ်ခုသို့ ကူးမည်
+      continue;
+    }
+  }
+  throw lastError || new Error('Gemini Model များအားလုံး ခေါ်ဆို၍ မရပါ။ API Key ကို ပြန်စစ်ပေးပါ။');
+}
 
 export async function POST(req: Request) {
   try {
-    const { novelId, chapterNumber, chunkText, mode, userApiKey, isLastChunk, fullTranslatedText } = await req.json();
+    const {
+      novelId,
+      chapterNumber,
+      chunkText,
+      sourceText,
+      mode,
+      userApiKey,
+      isLastChunk,
+      fullTranslatedText,
+    } = await req.json();
+
+    const textToTranslate = chunkText || sourceText;
+    if (!textToTranslate) {
+      return NextResponse.json({ error: 'ဘာသာပြန်ရန် စာသား မပါဝင်ပါ' }, { status: 400 });
+    }
 
     const apiKey = userApiKey || process.env.GEMINI_API_KEY;
     if (!apiKey) {
@@ -48,27 +83,20 @@ ${tmText || 'မရှိသေးပါ'}
 
     const prompt =
       mode === 'proofread'
-        ? `အောက်ပါ မြန်မာဘာသာပြန်စာသားကို စာလုံးပေါင်းမှားများ ပြင်ဆင်ပြီး ကျန်နေသော တခြားဘာသာစကားများကို မြန်မာလို အချောသတ် ပြန်ပြင်ပေးပါ (စာသားသက်သက်သာ ပြန်ပေးပါ)-\n\n${chunkText}`
-        : `အောက်ပါ ဝတ္ထုစာပိုဒ်ကို မြန်မာဘာသာသို့ သဘာဝကျကျ ဘာသာပြန်ပေးပါ (ဘာသာပြန်စာသက်သက်သာ ပြန်ပေးပါ)-\n\n${chunkText}`;
+        ? `အောက်ပါ မြန်မာဘာသာပြန်စာသားကို စာလုံးပေါင်းမှားများ ပြင်ဆင်ပြီး ကျန်နေသော တခြားဘာသာစကားများကို မြန်မာလို အချောသတ် ပြန်ပြင်ပေးပါ (စာသားသက်သက်သာ ပြန်ပေးပါ)-\n\n${textToTranslate}`
+        : `အောက်ပါ ဝတ္ထုစာပိုဒ်ကို မြန်မာဘာသာသို့ သဘာဝကျကျ ဘာသာပြန်ပေးပါ (ဘာသာပြန်စာသက်သက်သာ ပြန်ပေးပါ)-\n\n${textToTranslate}`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-2.5-flash',
-      contents: prompt,
-      config: { systemInstruction: systemPrompt },
-    });
+    const resultText = await generateWithFallback(ai, prompt, systemPrompt);
 
-    const resultText = response.text || '';
-
-    // နောက်ဆုံးအပိုင်း ပြီးသွားမှသာ Chapter Context Memory ကို Update လုပ်မည်
-    if (mode === 'translate' && isLastChunk && novelId) {
+    if (mode === 'translate' && (isLastChunk || !chunkText) && novelId) {
       const textForSummary = (fullTranslatedText || resultText).slice(0, 4000);
-      const summaryRes = await ai.models.generateContent({
-        model: 'gemini-2.5-flash',
-        contents: `အောက်ပါ အခန်း (${chapterNumber}) ၏ အဓိကအဖြစ်အပျက်နှင့် ဇာတ်ကောင်အခေါ်အဝေါ် ပြောင်းလဲမှုကို စာကြောင်း ၃ ကြောင်းဖြင့် အကျဉ်းချုပ်ပေးပါ-\n\n${textForSummary}`,
-      });
+      const summaryText = await generateWithFallback(
+        ai,
+        `အောက်ပါ အခန်း (${chapterNumber}) ၏ အဓိကအဖြစ်အပျက်နှင့် ဇာတ်ကောင်အခေါ်အဝေါ် ပြောင်းလဲမှုကို စာကြောင်း ၃ ကြောင်းဖြင့် အကျဉ်းချုပ်ပေးပါ-\n\n${textForSummary}`
+      );
 
       const updatedContext = {
-        summary: `${contextData.summary ? contextData.summary + ' | ' : ''}Ch.${chapterNumber}: ${summaryRes.text}`,
+        summary: `${contextData.summary ? contextData.summary + ' | ' : ''}Ch.${chapterNumber}: ${summaryText}`,
         relationships: contextData.relationships,
         tone_notes: contextData.tone_notes,
       };
