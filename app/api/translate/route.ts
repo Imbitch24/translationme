@@ -3,12 +3,47 @@ import { getAdminSupabase } from '@/lib/supabase';
 
 export const maxDuration = 60;
 
-// Groq API တစ်ခုတည်းကိုသာ တိုက်ရိုက်ခေါ်ဆိုပေးမည့် Function
+// Groq Account ထဲတွင် လက်ရှိ အသုံးပြုခွင့်ရနေသော Model ကို အလိုအလျောက် ရှာဖွေခေါ်ဆိုပေးမည့် Function
 async function generateWithGroq(groqKey: string, prompt: string, systemInstruction: string) {
-  const groqModels = ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'];
+  let modelsToTry = [
+    'llama-3.3-70b-versatile',
+    'openai/gpt-oss-120b',
+    'openai/gpt-oss-20b',
+    'qwen/qwen3-32b',
+    'meta-llama/llama-4-scout-17b-16e-instruct',
+  ];
+
+  // သင့် API Key ဖြင့် လက်ရှိရနိုင်သော Model စာရင်းကို Groq Server မှ တိုက်ရိုက်စစ်ဆေးမည်
+  try {
+    const listRes = await fetch('https://api.groq.com/openai/v1/models', {
+      headers: { Authorization: `Bearer ${groqKey}` },
+    });
+    if (listRes.ok) {
+      const listData = await listRes.json();
+      const availableIds: string[] = (listData?.data || [])
+        .map((m: any) => m.id)
+        .filter(
+          (id: string) =>
+            !id.includes('whisper') &&
+            !id.includes('guard') &&
+            !id.includes('tts') &&
+            !id.includes('orpheus')
+        );
+
+      if (availableIds.length > 0) {
+        // ဦးစားပေး Model များကို အရင်စီပြီး ကျန်သည့် အလုပ်လုပ်သော Model များကိုပါ ထည့်ပေါင်းမည်
+        const preferred = modelsToTry.filter((m) => availableIds.includes(m));
+        const others = availableIds.filter((m) => !preferred.includes(m));
+        modelsToTry = [...preferred, ...others];
+      }
+    }
+  } catch {
+    // Model list ဆွဲမရပါက Default စာရင်းအတိုင်း ဆက်စမ်းမည်
+  }
+
   let lastErr: any = null;
 
-  for (const model of groqModels) {
+  for (const model of modelsToTry) {
     try {
       const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
         method: 'POST',
@@ -39,7 +74,7 @@ async function generateWithGroq(groqKey: string, prompt: string, systemInstructi
     }
   }
 
-  throw lastErr || new Error('Groq API ခေါ်ဆို၍ မရပါ။ API Key ကို ပြန်စစ်ပေးပါ။');
+  throw lastErr || new Error('Groq API ခေါ်ဆို၍ မရပါ။ API Key မှန်မမှန် ပြန်စစ်ပေးပါ။');
 }
 
 export async function POST(req: Request) {
