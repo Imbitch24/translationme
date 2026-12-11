@@ -1,0 +1,107 @@
+import { NextResponse } from 'next/server';
+import { GoogleGenAI } from '@google/genai';
+import { getAdminSupabase } from '@/lib/supabase';
+
+function splitIntoChunks(text: string, maxChars = 2500): string[] {
+  const paragraphs = text.split(/\n+/);
+  const chunks: string[] = [];
+  let current = '';
+
+  for (const p of paragraphs) {
+    if ((current + '\n' + p).length > maxChars && current.length > 0) {
+      chunks.push(current.trim());
+      current = p;
+    } else {
+      current += (current ? '\n\n' : '') + p;
+    }
+  }
+  if (current.trim()) chunks.push(current.trim());
+  return chunks;
+}
+
+export async function POST(req: Request) {
+  try {
+    const { novelId, chapterNumber, sourceText, mode, userApiKey } = await req.json();
+
+    const apiKey = userApiKey || process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      return NextResponse.json({ error: 'Gemini API Key ထည့်သွင်းပေးပါ' }, { status: 400 });
+    }
+
+    const ai = new GoogleGenAI({ apiKey });
+    const supabase = getAdminSupabase();
+
+    const [{ data: novel }, { data: locks }, { data: tmList }] = await Promise.all([
+      supabase.from('novels').select('*').eq('id', novelId).single(),
+      supabase.from('term_locks').select('*').eq('novel_id', novelId),
+      supabase.from('translation_memory').select('*').eq('novel_id', novelId).limit(50),
+    ]);
+
+    const lockedTermsText = (locks || [])
+      .map((l) => `- "${l.source_term}" -> "${l.locked_translation}"`)
+      .join('\n');
+
+    const tmText = (tmList || [])
+      .map((t) => `- "${t.source_sentence}" => "${t.translated_sentence}"`)
+      .join('\n');
+
+    const contextData = novel?.context_memory || { summary: '', relationships: '', tone_notes: '' };
+
+    const systemPrompt = `သင်သည် ကျွမ်းကျင်သော မြန်မာစာပေ ဘာသာပြန်နှင့် စာတည်းဖြစ်သည်။
+စည်းကမ်းချက်များ-
+၁။ အောက်ပါ Locked Terms (ဇာတ်ကောင်အမည်နှင့် အထူးစကားလုံးများ) ကို လုံးဝမပြောင်းလဲဘဲ တစ်သမတ်တည်း သုံးပါ-
+${lockedTermsText || 'မရှိသေးပါ'}
+
+၂။ Chapter Context Memory (ယခင်အခန်းများမှ ဇာတ်ကြောင်းနှင့် ဆက်ဆံရေး မှတ်စု)-
+အကျဉ်းချုပ်: ${contextData.summary || 'မရှိသေးပါ'}
+ဆက်ဆံရေးနှင့် နာမ်စား: ${contextData.relationships || 'မရှိသေးပါ'}
+
+၃။ Translation Memory (အရင်ဘာသာပြန်ထားသော စာကြောင်းပုံစံများ)-
+${tmText || 'မရှိသေးပါ'}
+
+၄။ မြန်မာစာလုံးပေါင်း မှန်ကန်ပြီး သဘာဝကျသော ဝတ္ထုအရေးအသား ဖြစ်ရမည်။ တရုတ်/အင်္ဂလိပ် စာလုံးများ လုံးဝမကျန်စေရ။`;
+
+    const chunks = splitIntoChunks(sourceText, 2500);
+    const translatedChunks: string[] = [];
+
+    for (const chunk of chunks) {
+      const prompt =
+        mode === 'proofread'
+          ? `အောက်ပါ မြန်မာဘာသာပြန်စာသားကို စာလုံးပေါင်းမှားများ ပြင်ဆင်ပြီး ကျန်နေသော တခြားဘာသာစကားများကို မြန်မာလို အချောသတ် ပြန်ပြင်ပေးပါ (စာသားသက်သက်သာ ပြန်ပေးပါ)-\n\n${chunk}`
+          : `အောက်ပါ ဝတ္ထုစာပိုဒ်ကို မြန်မာဘာသာသို့ သဘာဝကျကျ ဘာသာပြန်ပေးပါ (ဘာသာပြန်စာသားသက်သက်သာ ပြန်ပေးပါ)-\n\n${chunk}`;
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-2.5-flash',
+        contents: prompt,
+        config: { systemInstruction: systemPrompt },
+      });
+
+      translatedChunks.push(response.text || '');
+    }
+
+    const finalTranslation = translatedChunks.join('\n\n');
+
+    if (mode === 'translate' && novelId) {
+      const summaryRes = await ai.models.generateContent({
+        model: 'gemini-2.5-flash',
+        contents: `အောက်ပါ အခန်း (${chapterNumber}) ၏ အဓိကအဖြစ်အပျက်နှင့် ဇာတ်ကောင်အခေါ်အဝေါ် ပြောင်းလဲမှုကို စာကြောင်း ၃ ကြောင်းဖြင့် အကျဉ်းချုပ်ပေးပါ-\n\n${finalTranslation.slice(0, 4000)}`,
+      });
+
+      const updatedContext = {
+        summary: `${contextData.summary ? contextData.summary + ' | ' : ''}Ch.${chapterNumber}: ${summaryRes.text}`,
+        relationships: contextData.relationships,
+        tone_notes: contextData.tone_notes,
+      };
+
+      await supabase.from('novels').update({ context_memory: updatedContext }).eq('id', novelId);
+    }
+
+    return NextResponse.json({
+      success: true,
+      result: finalTranslation,
+      chunksProcessed: chunks.length,
+    });
+  } catch (err: any) {
+    return NextResponse.json({ error: err.message }, { status: 500 });
+  }
+}
